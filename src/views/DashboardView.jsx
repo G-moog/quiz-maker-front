@@ -2042,7 +2042,8 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
         <FolderPicker
           names={allFolderNames}
           tops={topNames}
-          defaultParent={place.kind === "folder" ? topFolderOf(place.name) : ""}
+          // 새 폴더는 지금 폴더와 같은 줄에: 하위 폴더에서는 그 상위 안, 맨 위 폴더에서는 맨 위(예전처럼 — 지금 폴더 안이 아니라)
+          defaultParent={inSub ? topFolderOf(place.name) : ""}
           current={place}
           count={pickedIds.length}
           onPick={moveTo}
