@@ -3,15 +3,15 @@ import { getQuestions } from "../api/quiz";
 import { SESSION_EXPIRED_MESSAGE } from "../utils/session";
 import { parseAnswers } from "../utils/answers";
 import TableAwareText from "../components/TableAwareText";
-import { parseSubject } from "../utils/folders";
+import { folderPathLabel, parseSubject } from "../utils/folders";
 
 const CIRCLE = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧"];
 
-// 인쇄 머리의 폴더 줄: 폴더 이름, 보관함이면 원래 폴더('[보관] ' 은 떼고 — 없으면 줄 없음), 새로 들어옴은 줄 없음
+// 인쇄 머리의 폴더 줄: 폴더 이름(하위 폴더는 '재배지식 › 생육·착과'), 보관함이면 원래 폴더('[보관] ' 은 떼고 — 없으면 줄 없음), 새로 들어옴은 줄 없음
 function folderLine(subject) {
   const p = parseSubject(subject);
-  if (p.kind === "folder") return p.name;
-  return p.kind === "archive" ? p.origin : "";
+  if (p.kind === "folder") return folderPathLabel(p.name);
+  return p.kind === "archive" ? folderPathLabel(p.origin) : "";
 }
 const NBSP = String.fromCharCode(0xa0); // 줄이 바뀌지 않는 공백
 

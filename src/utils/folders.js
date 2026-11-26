@@ -2,9 +2,15 @@
 //  null·''·공백뿐 → '새로 들어옴'(inbox) · '[보관]' 또는 '[보관] <원래 폴더>' → 보관함(꺼내면 원래 폴더로) · 그 밖 → 폴더 이름
 // 카드(원래 + 짝인 하드)의 폴더는 원래(보통) 문제집의 subject 다. 짝인 하드의 subject 는 보지 않고, 쓸 때는 보통 → 하드 차례로 같은 값을 쓴다.
 // 짝 없는 하드(카드의 set 이 하드)는 자기 subject. 문제 등록 도구(quiz-maker-notion lib/folders.mjs)와 같은 규칙·같은 시험 예시를 쓴다.
+// 하위 폴더(11/26): subject '상위/하위'(예: '재배지식/생육·착과') — 2단까지(폴더 > 하위 폴더). '/' 는 하위 구분으로만 쓴다.
+//  조각이 꼭 둘이고 둘 다 비지 않았을 때만 하위 폴더로 읽고, 그 밖의 이상한 꼴('재배지식/'·'a/b/c' — 앱·도구로는 못 지음)은 이름 통째가 상위 폴더.
+//  첫 화면에는 상위 폴더만(줄 통계는 자기 + 하위 폴더 카드를 모두 합침), 상위 폴더를 열면 하위 폴더 줄 + 상위에 바로 든 카드.
+//  보관하면 '[보관] 상위/하위', 꺼내면 원래 하위 폴더로. 상위 이름을 바꾸면 하위 폴더 카드의 앞부분도 함께 바뀐다.
 // Node 시험(test/app)도 그대로 불러오도록 다른 파일을 부르지 않는다 — 카드는 hardMode.groupHardSets 결과({ set, hard })를 받는다.
 
-export const FOLDER_MAX = 40; // 폴더 이름 한도 — '[보관] ' + 이름이 subject 한도 안에 들게
+export const FOLDER_MAX = 40; // 폴더 이름 한도(하위 폴더는 '상위/하위' 전체) — '[보관] ' + 이름이 subject 한도 안에 들게
+export const FOLDER_SEP = "/"; // 하위 폴더 구분(subject 안)
+export const PATH_LABEL_SEP = " › "; // 화면에 보일 길('재배지식 › 생육·착과')
 export const SUBJECT_MAX = 50; // 서버 subject 칸 한도(qm_check_set_fields)
 export const ARCHIVE_MARK = "[보관]";
 export const ETC_FOLDER = "기타"; // 폴더 가나다 순서에서 맨 뒤(보관함 바로 앞)
@@ -22,10 +28,36 @@ function charLength(s) {
   return [...s].length;
 }
 
-// 폴더 이름 다듬기: NFC → 앞뒤 공백 빼기 → 이어진 공백은 하나로 → '·' 앞뒤 공백 빼기('양액 · 배지' → '양액·배지'). 글이 아니면 ''
+// 폴더 이름 다듬기: NFC → 앞뒤 공백 빼기 → 이어진 공백은 하나로 → '·'·'/' 앞뒤 공백 빼기('양액 · 배지' → '양액·배지',
+// '재배지식 / 생육·착과' → '재배지식/생육·착과'). 빈 조각('재배지식/')은 여기서 고치지 않는다(folderNameError 가 막음). 글이 아니면 ''
 export function normalizeFolder(name) {
   if (typeof name !== "string") return "";
-  return name.normalize("NFC").trim().replace(/\s+/g, " ").replace(/ ?· ?/g, "·");
+  return name.normalize("NFC").trim().replace(/\s+/g, " ").replace(/ ?· ?/g, "·").replace(/ ?\/ ?/g, FOLDER_SEP);
+}
+
+// 폴더 이름 → { top, sub }: '상위/하위'(조각이 둘이고 둘 다 빈 글이 아님)만 하위 폴더. 그 밖은 이름 통째가 상위 폴더(sub '')
+export function splitFolder(name) {
+  const n = normalizeFolder(name);
+  const parts = n.split(FOLDER_SEP);
+  if (parts.length === 2 && parts[0] && parts[1]) return { top: parts[0], sub: parts[1] };
+  return { top: n, sub: "" };
+}
+
+export const topFolderOf = (name) => splitFolder(name).top;
+export const isSubFolder = (name) => !!splitFolder(name).sub;
+
+// 상위 + 하위 → 폴더 이름(하위가 비면 상위만, 상위가 비면 하위로 적은 이름 그대로 — 새 폴더 창의 '맨 위')
+export function joinFolder(top, sub) {
+  const t = normalizeFolder(top);
+  const s = normalizeFolder(sub);
+  if (!t) return s;
+  return s ? `${t}${FOLDER_SEP}${s}` : t;
+}
+
+// 화면에 보일 폴더 길: '재배지식/생육·착과' → '재배지식 › 생육·착과', 상위 폴더는 이름 그대로
+export function folderPathLabel(name) {
+  const { top, sub } = splitFolder(name);
+  return sub ? `${top}${PATH_LABEL_SEP}${sub}` : top;
 }
 
 // subject → 자리 { kind: 'inbox' } | { kind: 'folder', name } | { kind: 'archive', origin }(origin '' 이면 꺼낼 때 새로 들어옴)
@@ -55,13 +87,21 @@ export function isReservedName(name) {
   return RESERVED_NAMES.includes(normalizeFolder(name));
 }
 
-// 새로 짓는 폴더 이름 검사: 문제없으면 '', 아니면 짧은 까닭(다듬은 이름으로 본다)
+// 새로 짓는 폴더 이름 검사: 문제없으면 '', 아니면 짧은 까닭(다듬은 이름으로 본다).
+// 하위 폴더('상위/하위')는 전체가 40자 안, '/' 는 한 번만, 빈 조각 없음, 조각마다 '[' 시작·예약 이름 금지
 export function folderNameError(name) {
   const n = normalizeFolder(name);
   if (!n) return "폴더 이름을 적어 주세요.";
-  if (charLength(n) > FOLDER_MAX) return `폴더 이름은 ${FOLDER_MAX}자까지입니다.`;
-  if (n.startsWith("[")) return "폴더 이름은 '[' 로 시작할 수 없습니다.";
-  if (isReservedName(n)) return `'${n}'${eunNeun(n)} 폴더 이름으로 쓸 수 없습니다.`;
+  const parts = n.split(FOLDER_SEP);
+  if (charLength(n) > FOLDER_MAX) {
+    return parts.length > 1 ? `폴더 이름은 상위·하위를 합쳐 ${FOLDER_MAX}자까지입니다.` : `폴더 이름은 ${FOLDER_MAX}자까지입니다.`;
+  }
+  if (parts.length > 2) return "하위 폴더는 한 단계까지만 만들 수 있습니다('/' 는 한 번만).";
+  if (parts.some((p) => !p)) return "'/' 앞뒤에 폴더 이름을 적어 주세요.";
+  for (const p of parts) {
+    if (p.startsWith("[")) return "폴더 이름은 '[' 로 시작할 수 없습니다.";
+    if (isReservedName(p)) return `'${p}'${eunNeun(p)} 폴더 이름으로 쓸 수 없습니다.`;
+  }
   return "";
 }
 
@@ -138,17 +178,43 @@ export function hasFolders(groups) {
   return !!groups && groups.folders.size > 0;
 }
 
-// 폴더 이름 순서: 가나다(ko) → '기타' 맨 뒤
-export function compareFolderNames(a, b) {
+// 이름 한 조각 순서: 가나다(ko) → '기타' 맨 뒤
+function compareNamePart(a, b) {
   if (a === b) return 0;
   if (a === ETC_FOLDER) return 1;
   if (b === ETC_FOLDER) return -1;
   return a.localeCompare(b, "ko");
 }
 
-// 있는 폴더 이름(가나다 순서) — 폴더 고르기 칩·옮길 곳 목록
+// 폴더 이름 순서: 상위 폴더 가나다 → '기타' 맨 뒤, 같은 상위 안에서는 상위 자신 → 하위 폴더 가나다 → 하위 '기타'
+export function compareFolderNames(a, b) {
+  if (a === b) return 0;
+  const x = splitFolder(a);
+  const y = splitFolder(b);
+  if (x.top !== y.top) return compareNamePart(x.top, y.top);
+  if (!x.sub || !y.sub) return x.sub ? 1 : y.sub ? -1 : 0;
+  return compareNamePart(x.sub, y.sub);
+}
+
+// 있는 폴더 이름(위 순서) — 폴더 고르기 칩·옮길 곳 목록. 하위 폴더만 있고 상위에 바로 든 카드가 없는 상위 폴더도 넣는다
+// (그 상위도 옮길 곳·합칠 이름으로 보이게)
 export function folderNames(groups) {
-  return groups ? [...groups.folders.keys()].sort(compareFolderNames) : [];
+  if (!groups) return [];
+  const names = new Set(groups.folders.keys());
+  for (const n of groups.folders.keys()) names.add(topFolderOf(n));
+  return [...names].sort(compareFolderNames);
+}
+
+// 상위 폴더 이름(위 순서) — 첫 화면 폴더 줄, 새 폴더를 넣을 상위 고르기
+export function topFolderNames(groups) {
+  return groups ? [...new Set([...groups.folders.keys()].map(topFolderOf))].sort(compareFolderNames) : [];
+}
+
+// 그 상위 폴더의 하위 폴더 이름('상위/하위' 전체, 위 순서)
+export function subFolderNames(groups, top) {
+  const t = normalizeFolder(top);
+  if (!groups || !t) return [];
+  return [...groups.folders.keys()].filter((n) => isSubFolder(n) && topFolderOf(n) === t).sort(compareFolderNames);
 }
 
 // 폴더 칩으로 보일 이름: 있는 폴더(가나다) + 창을 열 때 골라 둔 폴더(chip)가 그 사이에 없으면 그 이름도 제자리에.
@@ -161,27 +227,41 @@ export function chipFolderNames(names, chip) {
   return [...list, name].sort(compareFolderNames);
 }
 
-// 옮길 곳 창의 줄: 새로 들어옴 · 폴더(받은 차례 — 가나다). key 는 자리 열쇠(placeKey — 'inbox' · 'folder:<이름>')라
-// 폴더 이름이 'inbox'·'new' 여도 줄끼리 겹치지 않는다(React key·첫 포커스). 지금 자리(current)는 고를 수 없게(disabled)
+// 옮길 곳 창의 줄: 새로 들어옴 · 폴더(받은 차례 — folderNames 순서라 하위 폴더는 그 상위 바로 아래). key 는 자리 열쇠(placeKey — 'inbox' ·
+// 'folder:<이름>')라 폴더 이름이 'inbox'·'new' 여도 줄끼리 겹치지 않는다(React key·첫 포커스). 지금 자리(current)는 고를 수 없게(disabled).
+// label 은 길 전체('재배지식 › 생육·착과'), short 는 줄에 보일 이름(하위 폴더는 하위 이름만 — depth 1 로 들여 씀)
 export function pickerOptions(names, current) {
   const here = current ? placeKey(current) : "";
   const places = [{ kind: "inbox" }, ...(Array.isArray(names) ? names : []).map((name) => ({ kind: "folder", name }))];
   return places.map((place) => {
     const key = placeKey(place);
-    return { key, label: place.kind === "folder" ? place.name : INBOX_LABEL, place, disabled: key === here };
+    if (place.kind !== "folder") return { key, label: INBOX_LABEL, short: INBOX_LABEL, depth: 0, place, disabled: key === here };
+    const { sub } = splitFolder(place.name);
+    return { key, label: folderPathLabel(place.name), short: sub || place.name, depth: sub ? 1 : 0, place, disabled: key === here };
   });
 }
 
-// 폴더 목록 줄(첫 화면): 새로 들어옴(있으면) → 폴더 가나다 → '기타' → 보관함(있으면). key 는 placeKey 와 같다
+// 폴더 목록 줄(첫 화면): 새로 들어옴(있으면) → 상위 폴더 가나다 → '기타' → 보관함(있으면). key 는 placeKey 와 같다.
+// 상위 폴더 줄의 cards 는 자기에 바로 든 카드 + 하위 폴더 카드 모두(통계를 합침), subs 는 하위 폴더 수.
+// 하위 폴더만 있고 바로 든 카드가 없어도 줄이 있다
 export function folderRows(groups) {
   if (!groups) return [];
   const rows = [];
-  if (groups.inbox.length) rows.push({ key: "inbox", kind: "inbox", name: INBOX_LABEL, cards: groups.inbox });
-  for (const name of folderNames(groups)) {
-    rows.push({ key: `folder:${name}`, kind: "folder", name, cards: groups.folders.get(name) });
+  if (groups.inbox.length) rows.push({ key: "inbox", kind: "inbox", name: INBOX_LABEL, label: INBOX_LABEL, cards: groups.inbox, subs: 0 });
+  for (const name of topFolderNames(groups)) {
+    const subs = subFolderNames(groups, name);
+    const cards = [...(groups.folders.get(name) || []), ...subs.flatMap((n) => groups.folders.get(n))];
+    rows.push({ key: `folder:${name}`, kind: "folder", name, label: name, cards, subs: subs.length });
   }
-  if (groups.archive.length) rows.push({ key: "archive", kind: "archive", name: ARCHIVE_LABEL, cards: groups.archive });
+  if (groups.archive.length) rows.push({ key: "archive", kind: "archive", name: ARCHIVE_LABEL, label: ARCHIVE_LABEL, cards: groups.archive, subs: 0 });
   return rows;
+}
+
+// 상위 폴더를 열었을 때 위에 보일 하위 폴더 줄(가나다 → '기타'). name 은 '상위/하위' 전체, label 은 하위 이름
+export function subFolderRows(groups, top) {
+  return subFolderNames(groups, top).map((name) => ({
+    key: `folder:${name}`, kind: "folder", name, label: splitFolder(name).sub, cards: groups.folders.get(name), subs: 0,
+  }));
 }
 
 function timeOf(iso) {
@@ -265,10 +345,11 @@ export function unmergedCount(cards) {
   return merged > 0 ? notion : 0;
 }
 
-// 찾기 결과·복습 차례 카드의 📚 표: 폴더 이름, 보관함 카드는 '보관함', 새로 들어옴은 ''(표 없음)
+// 찾기 결과·복습 차례 카드의 📚 표: 폴더 길('재배지식 › 생육·착과'), 보관함 카드는 '보관함', 새로 들어옴은 ''(표 없음).
+// 찾기도 이 글로 맞추므로 상위 이름('재배지식')으로 찾으면 하위 폴더 카드도 나온다
 export function folderLabel(card) {
   const p = folderOf(card);
-  if (p.kind === "folder") return p.name;
+  if (p.kind === "folder") return folderPathLabel(p.name);
   return p.kind === "archive" ? ARCHIVE_LABEL : "";
 }
 
@@ -300,7 +381,7 @@ export function placeKey(place) {
   return p.kind === "folder" ? `folder:${p.name}` : p.kind;
 }
 
-// 그 자리에서 보일 카드(받은 카드 순서 그대로). 첫 화면은 모든 카드
+// 그 자리에서 보일 카드(받은 카드 순서 그대로). 첫 화면은 모든 카드. 폴더는 그 폴더에 바로 든 카드만(상위 폴더의 하위 폴더 카드는 cardsUnder)
 export function cardsOfPlace(cards, place) {
   const p = normalizePlace(place);
   const list = Array.isArray(cards) ? cards : [];
@@ -311,6 +392,29 @@ export function cardsOfPlace(cards, place) {
     if (p.kind === "folder") return f.kind === "folder" && f.name === p.name;
     return f.kind === p.kind;
   });
+}
+
+// 이름이 그 폴더 안인가: 같은 폴더, 또는 상위 폴더(from)의 하위 폴더
+function inFolder(name, from) {
+  if (!name || !from) return false;
+  return name === from || (!isSubFolder(from) && isSubFolder(name) && topFolderOf(name) === from);
+}
+
+// 상위 폴더 자리면 자기 + 하위 폴더 카드 모두(머리의 카드 수·폴더 안 찾기), 그 밖 자리는 cardsOfPlace 와 같다
+export function cardsUnder(cards, place) {
+  const p = normalizePlace(place);
+  if (p.kind !== "folder" || isSubFolder(p.name)) return cardsOfPlace(cards, p);
+  return (Array.isArray(cards) ? cards : []).filter((c) => {
+    const f = folderOf(c);
+    return f.kind === "folder" && inFolder(f.name, p.name);
+  });
+}
+
+// 한 칸 위 자리(폴더 보기 머리의 ← · 뒤로 가기): 하위 폴더 → 그 상위 폴더, 그 밖 → 첫 화면
+export function parentPlace(place) {
+  const p = normalizePlace(place);
+  if (p.kind === "folder" && isSubFolder(p.name)) return { kind: "folder", name: topFolderOf(p.name) };
+  return HOME;
 }
 
 // ── 쓰기 계획 ──
@@ -356,26 +460,42 @@ export function fromArchive(place) {
   return buildSubject({ kind: "folder", name: place.origin });
 }
 
-// 이름 바꾸기가 건드리는 카드(원래 문제집 id): fromName 폴더의 카드 + 그 폴더에서 보관함으로 간 카드
+// 이름 바꾸기가 건드리는 카드(원래 문제집 id): fromName 폴더의 카드 + 그 폴더에서 보관함으로 간 카드.
+// 상위 폴더면 그 하위 폴더 카드(와 거기서 보관함으로 간 카드)도
 export function renameCardIds(cards, fromName) {
   const from = normalizeFolder(fromName);
   if (!from) return [];
   return (Array.isArray(cards) ? cards : [])
     .filter((c) => {
       const p = folderOf(c);
-      return (p.kind === "folder" && p.name === from) || (p.kind === "archive" && p.origin === from);
+      return (p.kind === "folder" && inFolder(p.name, from)) || (p.kind === "archive" && inFolder(p.origin, from));
     })
     .map((c) => c.set.id);
 }
 
+// 이름 바꾸기 뒤 그 폴더 이름: from 이면 to, 상위 폴더 from 의 하위 폴더면 앞부분만 바꿈('재배지식/양액' → '재배지/양액'). 상관없으면 null
+export function renamedFolder(name, fromName, toName) {
+  const n = normalizeFolder(name);
+  const from = normalizeFolder(fromName);
+  const to = normalizeFolder(toName);
+  if (!to || !inFolder(n, from)) return null;
+  return n === from ? to : joinFolder(to, splitFolder(n).sub);
+}
+
 // 이름 바꾸기·합치기: fromName 폴더의 카드를 toName 으로, 그 폴더에서 보관함으로 간 카드는 원래 폴더 이름도 함께
-// ('[보관] <fromName>' → '[보관] <toName>' — 꺼낼 때 옛 이름 폴더가 다시 생기지 않게). toName 이 있는 폴더면 두 폴더가 합쳐진다
+// ('[보관] <fromName>' → '[보관] <toName>' — 꺼낼 때 옛 이름 폴더가 다시 생기지 않게). toName 이 있는 폴더면 두 폴더가 합쳐진다.
+// 상위 폴더면 하위 폴더 카드의 앞부분도 함께('재배지식/생육·착과' → '<toName>/생육·착과' — 같은 이름 하위 폴더가 있으면 그것과 합쳐짐).
+// 하위 폴더를 다른 상위로 옮기거나 상위를 하위로 넣는 것은 하지 않는다(상위 → '가/나' 꼴 이름이면 빈 계획 — 3단이 생기지 않게)
 export function planRename(freshCards, fromName, toName) {
+  const from = normalizeFolder(fromName);
   const target = normalizeFolder(toName);
-  const ids = renameCardIds(freshCards, fromName);
-  if (!ids.length || !target) return [];
+  if (!target || (!isSubFolder(from) && isSubFolder(target))) return [];
+  const ids = renameCardIds(freshCards, from);
+  if (!ids.length) return [];
   return planMove(freshCards, ids, (p) => (
-    p.kind === "archive" ? buildSubject({ kind: "archive", origin: target }) : buildSubject({ kind: "folder", name: target })
+    p.kind === "archive"
+      ? buildSubject({ kind: "archive", origin: renamedFolder(p.origin, from, target) ?? p.origin })
+      : buildSubject({ kind: "folder", name: renamedFolder(p.name, from, target) ?? p.name })
   ));
 }
 

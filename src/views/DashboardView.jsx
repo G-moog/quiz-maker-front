@@ -12,10 +12,11 @@ import {
   readDashCache, relativeDay, saveSortMode, sortCards, studySummary, summaryText, writeDashCache, writeDashScroll,
 } from "../utils/dashboard";
 import {
-  ARCHIVE_LABEL, FOLDER_MAX, HOME, INBOX_LABEL, REVIEW_LABEL, archiveTooLong, archivedLast, buildSubject, cardsOfPlace,
-  chipFolderNames, displayTitle, folderJob, folderJobTexts, folderLabel, folderNameError, folderNames, folderOf, folderRows, folderStats,
-  fromArchive, groupCardsByFolder, hasFolders, jobCloseText, jobCounts, jobEndText, jobFailText, normalizePlace, parseSubject,
-  placeKey, planCardCount, planMove, planRename, planUndo, renameCardIds, runPlan, sortFolderRows, toArchive, unmergedCount,
+  ARCHIVE_LABEL, FOLDER_MAX, HOME, INBOX_LABEL, REVIEW_LABEL, archiveTooLong, archivedLast, buildSubject, cardsOfPlace, cardsUnder,
+  chipFolderNames, displayTitle, folderJob, folderJobTexts, folderLabel, folderNameError, folderNames, folderOf, folderPathLabel, folderRows,
+  folderStats, fromArchive, groupCardsByFolder, hasFolders, isSubFolder, jobCloseText, jobCounts, jobEndText, jobFailText, normalizePlace,
+  parentPlace, parseSubject, placeKey, planCardCount, planMove, planRename, planUndo, renameCardIds, renamedFolder, runPlan, sortFolderRows,
+  splitFolder, subFolderNames, subFolderRows, toArchive, topFolderNames, topFolderOf, unmergedCount,
 } from "../utils/folders";
 import { backupFileName, backupSummary, buildBackup, downloadJson } from "../utils/backup";
 import { exportInkJson, importInkJson } from "../ink/inkBackup";
@@ -358,9 +359,9 @@ const S = {
   },
 };
 
-// 자리 이름(폴더 보기 머리·찾기 칸 안내)
+// 자리 이름(폴더 보기 머리·찾기 칸 안내). 하위 폴더는 길('재배지식 › 생육·착과')
 function placeLabel(place) {
-  if (place.kind === "folder") return place.name;
+  if (place.kind === "folder") return folderPathLabel(place.name);
   if (place.kind === "inbox") return INBOX_LABEL;
   if (place.kind === "archive") return ARCHIVE_LABEL;
   if (place.kind === "review") return REVIEW_LABEL;
@@ -405,7 +406,7 @@ function shortError(e) {
 
 // 폴더 이름이 길어(옛 과목) 보관함으로 옮기면 원래 폴더를 잃는 카드 — 막고 이름부터 줄이게 알린다(utils/folders.js archiveTooLong)
 function longArchiveText(name) {
-  return `「${name}」 폴더 이름이 길어 보관함으로 옮길 수 없습니다(꺼낼 때 돌아갈 폴더를 기억하지 못함). ` +
+  return `「${folderPathLabel(name)}」 폴더 이름이 길어 보관함으로 옮길 수 없습니다(꺼낼 때 돌아갈 폴더를 기억하지 못함). ` +
     `그 폴더의 ⋯ 에서 이름을 ${FOLDER_MAX}자 이하로 바꾼 뒤 다시 해 주세요.`;
 }
 
@@ -462,6 +463,7 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
   // 폴더 창들: 옮길 곳 고르기 · 새 폴더 · 이름 바꾸기 · ✕ 묻기({ set, hard })
   const [pickerOpen, setPickerOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderParent, setNewFolderParent] = useState(""); // 새 폴더 창의 처음 '만들 곳'(상위 폴더 보기의 '+ 새 하위 폴더'면 그 상위)
   const [renameOpen, setRenameOpen] = useState(false);
   const [deleteAsk, setDeleteAsk] = useState(null);
   // 폴더 창에서 누른 쓰기를 이미 받았나(창이 닫히기 전에 빨리 한 번 더 누른 것은 조용히 넘긴다 — sheetAct). 창을 열 때 지운다
@@ -911,31 +913,52 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
   // (보관함이 있으면 그 아래에 '보관함' 한 줄)
   const groups = groupCardsByFolder(cards);
   const flat = !hasFolders(groups);
-  const allFolderNames = folderNames(groups);
+  const allFolderNames = folderNames(groups); // 상위·하위 폴더 모두(하위는 그 상위 바로 뒤)
+  const topNames = topFolderNames(groups);
   const inPlace = place.kind !== "home";
-  // 지금 자리의 카드(폴더 보기·복습 차례·보관함). 찾기는 그 자리 안에서만, 복습 차례는 늘 복습 차례 순서
+  // 하위 폴더 보기(뒤로 가기 한 칸 더 — 하위 → 상위 → 첫 화면), 상위 폴더 보기(위에 하위 폴더 줄)
+  const inSub = place.kind === "folder" && isSubFolder(place.name);
+  const inTop = place.kind === "folder" && !inSub;
+  // 지금 자리의 카드(폴더 보기·복습 차례·보관함). 찾기는 그 자리 안에서만, 복습 차례는 늘 복습 차례 순서.
+  // placeCards 는 그 자리에 바로 든 카드, placeDeep 은 상위 폴더면 하위 폴더 카드까지(머리의 카드 수·폴더 안 찾기).
+  // 상위 폴더 안에서 찾으면 하위 폴더 카드도 찾는다(카드에 하위 폴더 표) — 목록에 보이는 카드(placePool)에서만 고른다
   const placeCards = inPlace ? cardsOfPlace(cards, place) : [];
+  const placeDeep = inTop ? cardsUnder(cards, place) : placeCards;
+  const placePool = inTop && searchText ? placeDeep : placeCards;
   const placeShown = !inPlace ? []
-    : place.kind === "review" ? sortCards(find(placeCards, searchText), SORT_REVIEW, studied)
-      : showTools ? sortCards(find(placeCards, searchText), sortMode, studied) : placeCards;
-  // '통합 안 됨 N'은 폴더 보기에서만(새로 들어옴은 분류가 섞인 칸이라 [통합본] 하나로 [Notion] 카드가 모두 세어진다)
+    : place.kind === "review" ? sortCards(find(placePool, searchText), SORT_REVIEW, studied)
+      : showTools ? sortCards(find(placePool, searchText), sortMode, studied) : placePool;
+  const subRows = inTop ? subFolderRows(groups, place.name) : [];
+  // '통합 안 됨 N'은 폴더 보기에서만(새로 들어옴은 분류가 섞인 칸이라 [통합본] 하나로 [Notion] 카드가 모두 세어진다).
+  // 상위 폴더도 바로 든 카드로만(하위 폴더는 분류가 달라 섞으면 같은 꼴)
   const unmerged = place.kind === "folder" ? unmergedCount(placeCards) : 0;
   // 첫 화면에서 찾기: 모든 폴더의 카드를 평평하게(보관함 카드는 맨 뒤·흐리게)
   const searchResults = !inPlace && !flat && searchText
     ? archivedLast(sortCards(find(cards, searchText), sortMode, studied)) : null;
-  // 고른 카드(지금 자리에 있는 것만 — 그새 다른 기기에서 옮긴 것은 빠짐)
-  const pickedIds = selecting ? placeCards.filter((c) => picked.has(String(c.set.id))).map((c) => c.set.id) : [];
+  // 고른 카드(지금 목록에 있는 것만 — 그새 다른 기기에서 옮긴 것은 빠짐)
+  const pickedIds = selecting ? placePool.filter((c) => picked.has(String(c.set.id))).map((c) => c.set.id) : [];
   const activeCards = cardsOfPlace(cards, { kind: "review" }); // 보관함 밖 카드
 
-  // 폴더 목록 줄(첫 화면): 통계는 카드(원래 + 짝인 하드)로. 정렬 단추가 있으면 폴더 줄도 그 순서(새로 들어옴 맨 위·보관함 맨 아래)
-  function folderRowsView() {
-    const rows = folderRows(groups).map((r) => ({
+  // 폴더 줄(첫 화면의 폴더 목록·상위 폴더 위의 하위 폴더 줄): 통계는 카드(원래 + 짝인 하드)로 — 상위 폴더 줄은 하위 폴더 카드까지 합침.
+  // 정렬 단추가 있으면 폴더 줄도 그 순서(새로 들어옴 맨 위·보관함 맨 아래)
+  function rowsView(list) {
+    const rows = list.map((r) => ({
       ...r, stats: folderStats(r.cards, { studied, days: studyDays, noteCounts, today, now }),
     }));
     return (showTools ? sortFolderRows(rows, sortMode) : rows).map((r) => ({
-      key: r.key, kind: r.kind, name: r.name, count: r.stats.count, notes: r.stats.notes,
+      key: r.key, kind: r.kind, name: r.name, label: r.label, subs: r.subs, count: r.stats.count, notes: r.stats.notes,
       lastText: r.stats.lastAt ? relativeDay(r.stats.lastAt, now) : "", week: r.stats.week, fresh: r.stats.fresh,
     }));
+  }
+
+  function folderRowsView() {
+    return rowsView(folderRows(groups));
+  }
+
+  // 상위 폴더 안 찾기 결과에서 하위 폴더 카드의 📚 표(하위 이름). 상위에 바로 든 카드는 표 없음
+  function subBadge(card) {
+    const f = folderOf(card);
+    return f.kind === "folder" && isSubFolder(f.name) ? splitFolder(f.name).sub : "";
   }
 
   // '복습 차례 ›' 한 줄: 보관함 밖에서 가장 오래 안 본 카드(공부한 카드가 없으면 줄 없음)
@@ -977,6 +1000,12 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
     hideToast();
     sheetActed.current = false;
     setOpen(true);
+  }
+
+  // '+ 새 폴더'(parent '' — 맨 위)·'+ 새 하위 폴더'(parent = 지금 연 상위 폴더)
+  function openNewFolder(parent = "") {
+    setNewFolderParent(parent);
+    openSheet(setNewFolderOpen);
   }
 
   // 폴더 창에서 누른 쓰기를 시작해도 되나(되면 창을 닫고 쓴다). 창이 닫히기 전에 빨리 한 번 더 누른 것은 조용히 넘기고,
@@ -1072,12 +1101,12 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
   function moveTo(dest) {
     if (!sheetAct()) return;
     setPickerOpen(false);
-    const name = dest.kind === "folder" ? dest.name : INBOX_LABEL;
+    const name = dest.kind === "folder" ? folderPathLabel(dest.name) : INBOX_LABEL;
     runFolderJob(moveJob(pickedIds, buildSubject(dest), folderJobTexts("move", { name }), { after: endSelect }));
   }
 
   function archivePicked() {
-    if (blockedArchive(placeCards.filter((c) => picked.has(String(c.set.id))))) return;
+    if (blockedArchive(placePool.filter((c) => picked.has(String(c.set.id))))) return;
     runFolderJob(moveJob(pickedIds, toArchive, folderJobTexts("archive"), { after: endSelect }));
   }
 
@@ -1096,30 +1125,36 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
   function unarchiveOne(e, s) {
     e.stopPropagation();
     const origin = parseSubject(s.subject).origin;
-    runFolderJob(moveJob([s.id], fromArchive, folderJobTexts("unarchive", { origin, one: true })));
+    runFolderJob(moveJob([s.id], fromArchive, folderJobTexts("unarchive", { origin: origin ? folderPathLabel(origin) : "", one: true })));
   }
 
-  // ⋯ → 이름 바꾸기(있는 이름이면 합치기). 끝나면 새 이름 폴더를 그대로 보고, 되돌리면 옛 이름 폴더로(그 폴더를 보고 있을 때만)
+  // ⋯ → 이름 바꾸기(있는 이름이면 합치기). 상위 폴더면 하위 폴더 카드의 앞부분도 함께(utils/folders.js planRename).
+  // 끝나면 새 이름 폴더를 그대로 보고, 되돌리면 옛 이름 폴더로(그 폴더나 그 하위 폴더를 보고 있을 때만 — 하위 폴더 보기는 바뀐 앞부분으로)
   function renameFolder(from, to, merging) {
     if (!sheetAct()) return;
     setRenameOpen(false);
     const follow = (a, b) => () => {
-      if (placeRef.current === placeKey({ kind: "folder", name: a })) goPlace({ kind: "folder", name: b });
+      // 지금 보는 자리(열쇠 'folder:<이름>' — placeKey)
+      const key = placeRef.current;
+      const cur = key.startsWith("folder:") ? key.slice("folder:".length) : "";
+      const next = cur ? renamedFolder(cur, a, b) : null;
+      if (next && next !== cur) goPlace({ kind: "folder", name: next });
     };
     runFolderJob(folderJob(
       (fresh) => planRename(groupHardSets(fresh), from, to),
-      renameCardIds(cards, from).length, // 그 폴더 카드 + 그 폴더에서 보관함으로 간 카드
-      folderJobTexts(merging ? "merge" : "rename", { from, to }),
+      renameCardIds(cards, from).length, // 그 폴더(상위면 하위 폴더까지) 카드 + 거기서 보관함으로 간 카드
+      folderJobTexts(merging ? "merge" : "rename", { from: folderPathLabel(from), to: folderPathLabel(to) }),
       { after: follow(from, to), undoAfter: follow(to, from) },
     ));
   }
 
-  // '+ 새 폴더': 이름 + 고른 문제집을 그 폴더로(폴더는 문제집이 들어 있어야 보인다). 있는 이름이면 그 폴더에 더 넣는다
+  // '+ 새 폴더'·'+ 새 하위 폴더': 이름 + 고른 문제집을 그 폴더로(폴더는 문제집이 들어 있어야 보인다). 있는 이름이면 그 폴더에 더 넣는다
   function createFolderWith(name, ids) {
     if (!sheetAct()) return;
     setNewFolderOpen(false);
     const exists = allFolderNames.includes(name);
-    runFolderJob(moveJob(ids, buildSubject({ kind: "folder", name }), folderJobTexts("newFolder", { name, exists })));
+    const label = folderPathLabel(name);
+    runFolderJob(moveJob(ids, buildSubject({ kind: "folder", name }), folderJobTexts("newFolder", { name: label, exists })));
   }
 
   // 일부 실패 막대 닫기(닫기·뒤로 가기·Esc): 쓴 것이 있으면 몇 개 했는지와 '되돌리기'(6초)를 띄운다 — 반쯤 옮긴 채 손으로 찾지 않게
@@ -1134,9 +1169,11 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
   }
 
   // 뒤로 가기(안드로이드)로 창·메뉴를 닫는다. 수정 창은 저장 중이면 닫지 않는다(칸을 다시 쌓음).
-  // 폴더 보기(폴더·복습 차례·보관함)는 한 칸 — 뒤로 가기 = 폴더 목록. 고르기 모드는 그 위 한 칸(뒤로 가기는 고르기만 끔).
+  // 폴더 보기(폴더·복습 차례·보관함)는 한 칸 — 뒤로 가기 = 폴더 목록. 하위 폴더 보기는 그 위 한 칸 더(뒤로 가기 = 그 상위 폴더 —
+  // 하위 → 상위 → 첫 화면). 고르기 모드는 그 위 한 칸(뒤로 가기는 고르기만 끔).
   // 바깥 칸을 먼저 선언한다(한꺼번에 닫힐 때 바깥 release 가 위 칸까지 함께 걷음 — App.jsx 와 같은 차례)
   useBack(inPlace, () => goPlace(HOME));
+  useBack(inSub, () => goPlace(parentPlace(place)));
   useBack(selecting, () => endSelect());
   useBack(menuOpen, () => setMenuOpen(false));
   useBack(showCreateModal, () => setShowCreateModal(false));
@@ -1353,8 +1390,8 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
                 onClick={(e) => unarchiveOne(e, s)}
                 onPointerEnter={(e) => { if (e.pointerType === "mouse") e.currentTarget.style.opacity = "0.7"; }}
                 onPointerLeave={(e) => { e.currentTarget.style.opacity = "1"; }}
-                title={`원래 폴더(${parseSubject(s.subject).origin || INBOX_LABEL})로 꺼내기`}
-                aria-label={`「${s.title}」 원래 폴더(${parseSubject(s.subject).origin || INBOX_LABEL})로 꺼내기`}
+                title={`원래 폴더(${folderPathLabel(parseSubject(s.subject).origin) || INBOX_LABEL})로 꺼내기`}
+                aria-label={`「${s.title}」 원래 폴더(${folderPathLabel(parseSubject(s.subject).origin) || INBOX_LABEL})로 꺼내기`}
                 data-unarchive={s.id}
               >꺼내기</button>
             )}
@@ -1422,27 +1459,50 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
       return null;
     }
 
-    // 폴더 보기(폴더·새로 들어옴·복습 차례·보관함)
+    // 폴더 보기(폴더·새로 들어옴·복습 차례·보관함). 상위 폴더는 위에 하위 폴더 줄 + '+ 새 하위 폴더'(찾는 동안은 숨김 — 하위 폴더 카드도 찾기 결과에),
+    // 그 아래 상위에 바로 든 카드
     if (inPlace) {
-      if (placeCards.length === 0) {
+      const subList = inTop && !searchText ? (
+        <FolderRows
+          rows={rowsView(subRows)}
+          review={null}
+          onOpen={openRow}
+          onNewFolder={() => openNewFolder(place.name)}
+          canAdd={activeCards.length > 0}
+          sub
+          addLabel="+ 새 하위 폴더"
+        />
+      ) : null;
+      if (placeDeep.length === 0) {
+        const up = parentPlace(place);
         return (
           <div style={S.noMatch} data-place-empty="">
             {place.kind === "archive" ? "보관함이 비었습니다." : place.kind === "review" ? "복습할 문제집이 없습니다." : "이 폴더에는 문제집이 없습니다."}
             {" "}
-            <button type="button" className="qm-link-btn" onClick={() => goPlace(HOME)}>폴더 목록으로</button>
+            <button type="button" className="qm-link-btn" onClick={() => goPlace(up)}>
+              {up.kind === "folder" ? `「${up.name}」 폴더로` : "폴더 목록으로"}
+            </button>
           </div>
         );
       }
-      if (placeShown.length === 0) return <div style={S.noMatch}>‘{searchText}’ 에 맞는 문제집이 없습니다.</div>;
+      if (placeShown.length === 0) {
+        // 상위 폴더에 바로 든 카드가 없고 하위 폴더만 있으면 하위 폴더 줄만
+        if (!searchText) return subList;
+        return <div style={S.noMatch}>‘{searchText}’ 에 맞는 문제집이 없습니다.</div>;
+      }
       const inArchive = place.kind === "archive";
       return (
-        <div style={S.grid} className="qm-dash-grid">
-          {placeShown.map((c) => renderCard(c, inArchive
-            // 보관함: 흐리게, 카드마다 [꺼내기](원래 폴더로 — 단추의 안내 글), 📚 는 숨김(모두 보관함). 제목 앞표시는 폴더 보기처럼 줄임
-            ? { short: true, dim: true, archived: true }
-            // 폴더 안에서는 📚 를 숨김(폴더 이름과 같음). 복습 차례는 여러 폴더가 섞이므로 폴더 이름
-            : { short: true, badge: place.kind === "review" ? folderLabel(c) : "" }))}
-        </div>
+        <>
+          {subList}
+          <div style={S.grid} className={subList ? "qm-dash-grid qm-dash-grid--under-subs" : "qm-dash-grid"}>
+            {placeShown.map((c) => renderCard(c, inArchive
+              // 보관함: 흐리게, 카드마다 [꺼내기](원래 폴더로 — 단추의 안내 글), 📚 는 숨김(모두 보관함). 제목 앞표시는 폴더 보기처럼 줄임
+              ? { short: true, dim: true, archived: true }
+              // 폴더 안에서는 📚 를 숨김(폴더 이름과 같음). 복습 차례는 여러 폴더가 섞이므로 폴더 이름,
+              // 상위 폴더 안 찾기 결과의 하위 폴더 카드는 그 하위 폴더 이름
+              : { short: true, badge: place.kind === "review" ? folderLabel(c) : inTop ? subBadge(c) : "" }))}
+          </div>
+        </>
       );
     }
 
@@ -1479,7 +1539,7 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
           )}
           {archiveRow.length > 0 && <FolderRows rows={archiveRow} review={null} onOpen={openRow} flat />}
           {activeCards.length > 0 && (
-            <button type="button" className="qm-new-folder qm-new-folder--flat" onClick={() => openSheet(setNewFolderOpen)} data-new-folder="">
+            <button type="button" className="qm-new-folder qm-new-folder--flat" onClick={() => openNewFolder()} data-new-folder="">
               + 새 폴더
             </button>
           )}
@@ -1494,17 +1554,23 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
         review={reviewRowView()}
         onOpen={openRow}
         onOpenReview={() => goPlace({ kind: "review" })}
-        onNewFolder={() => openSheet(setNewFolderOpen)}
+        onNewFolder={() => openNewFolder()}
         canAdd={activeCards.length > 0}
       />
     );
   }
 
-  // 새 폴더 창에 넣을 수 있는 문제집(보관함 밖 카드, 폴더 목록 순서)
+  // 새 폴더 창에 넣을 수 있는 문제집(보관함 밖 카드, 폴더 목록 순서 — 새로 들어옴 → 상위 폴더 → 그 하위 폴더 …).
+  // '+ 새 하위 폴더'로 열면 그 상위 폴더에 바로 든 카드를 맨 앞에(대개 거기서 골라 나눈다). folder 는 지금 폴더 길
   function newFolderItems() {
-    return folderRows(groups)
-      .filter((r) => r.kind !== "archive")
-      .flatMap((r) => r.cards.map((c) => ({ id: c.set.id, title: c.set.title, folder: r.kind === "folder" ? r.name : "" })));
+    const item = (name) => (c) => ({ id: c.set.id, title: c.set.title, folder: name ? folderPathLabel(name) : "" });
+    const first = newFolderParent && groups.folders.has(newFolderParent) ? [newFolderParent] : [];
+    const rest = allFolderNames.filter((n) => !first.includes(n) && groups.folders.has(n));
+    return [
+      ...first.flatMap((n) => groups.folders.get(n).map(item(n))),
+      ...groups.inbox.map(item("")),
+      ...rest.flatMap((n) => groups.folders.get(n).map(item(n))),
+    ];
   }
 
   // 새 문제집·수정·엑셀 창의 덮개: 자판이 올라오면 보이는 영역에 맞춤(창 안에서 스크롤 — 저장 단추가 자판 뒤에 숨지 않게)
@@ -1674,22 +1740,27 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
           </div>
         )}
 
-        {/* 폴더 보기 머리: ← 자리 이름(뒤로 가기와 같음 — 폴더 목록) · [고르기] · ⋯(폴더만 — 이름 바꾸기·합치기) */}
+        {/* 폴더 보기 머리: ← 자리 이름(뒤로 가기와 같음 — 폴더 목록, 하위 폴더는 그 상위 폴더) · [고르기] · ⋯(폴더만 — 이름 바꾸기·합치기).
+            하위 폴더는 '재배지식 › 생육·착과'(상위 이름은 흐리게), 수는 상위 폴더면 하위 폴더 카드까지 합친 값(첫 화면 줄과 같음) */}
         {inPlace && (
           <div className="qm-place-head" data-place-head={placeK}>
             <button
               type="button"
               className="qm-place-back"
-              onClick={() => goPlace(HOME)}
-              aria-label={`${placeLabel(place)} — 폴더 목록으로`}
-              title="폴더 목록으로"
-              data-place-back=""
+              onClick={() => goPlace(parentPlace(place))}
+              aria-label={`${placeLabel(place)} — ${inSub ? `「${topFolderOf(place.name)}」 폴더로` : "폴더 목록으로"}`}
+              title={inSub ? `「${topFolderOf(place.name)}」 폴더로` : "폴더 목록으로"}
+              data-place-back={inSub ? "parent" : ""}
             >
               <span className="qm-place-arrow" aria-hidden="true">←</span>
-              <span className="qm-place-name">{placeLabel(place)}</span>
-              <span className="qm-place-count">{placeCards.length}</span>
+              <span className="qm-place-name">
+                {inSub ? (
+                  <><span className="qm-place-parent">{topFolderOf(place.name)} › </span>{splitFolder(place.name).sub}</>
+                ) : placeLabel(place)}
+              </span>
+              <span className="qm-place-count">{placeDeep.length}</span>
             </button>
-            {placeCards.length > 0 && (
+            {placePool.length > 0 && (
               <button
                 type="button"
                 className="qm-place-btn"
@@ -1699,12 +1770,12 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
                 title="카드를 여러 장 골라 옮기거나 보관함으로"
               >고르기</button>
             )}
-            {place.kind === "folder" && placeCards.length > 0 && (
+            {place.kind === "folder" && placeDeep.length > 0 && (
               <button
                 type="button"
                 className="qm-place-btn qm-place-more"
                 onClick={() => openSheet(setRenameOpen)}
-                aria-label={`「${place.name}」 폴더 이름 바꾸기·합치기`}
+                aria-label={`「${placeLabel(place)}」 폴더 이름 바꾸기·합치기`}
                 title="폴더 이름 바꾸기(있는 이름이면 합치기)"
                 data-folder-more=""
               >⋯</button>
@@ -1970,6 +2041,8 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
       {pickerOpen && (
         <FolderPicker
           names={allFolderNames}
+          tops={topNames}
+          defaultParent={place.kind === "folder" ? topFolderOf(place.name) : ""}
           current={place}
           count={pickedIds.length}
           onPick={moveTo}
@@ -1980,6 +2053,8 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
         <NewFolderDialog
           items={newFolderItems()}
           names={allFolderNames}
+          tops={topNames}
+          parent={newFolderParent}
           onCreate={createFolderWith}
           onClose={() => setNewFolderOpen(false)}
         />
@@ -1988,6 +2063,7 @@ export default function DashboardView({ onLogout, onOpenEditor, onSolve, onOpenN
         <RenameFolderDialog
           name={place.name}
           names={allFolderNames}
+          subCount={inTop ? subFolderNames(groups, place.name).length : 0}
           onRename={(to, merging) => renameFolder(place.name, to, merging)}
           onClose={() => setRenameOpen(false)}
         />

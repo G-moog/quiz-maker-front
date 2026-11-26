@@ -207,6 +207,23 @@
 .qm-folders--flat {
   margin-top: 12px;
 }
+/* 상위 폴더 보기 위의 하위 폴더 줄 — 아래 카드 목록과 띄움 */
+.qm-folders--sub {
+  margin-bottom: 4px;
+}
+.qm-dash-grid--under-subs {
+  margin-top: 14px;
+}
+.qm-folder-subs {
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #2a2a2a;
+  color: #b0b0b0;
+}
 /* 마우스에서만 올림 효과(휴대폰에서 누른 뒤 테두리가 남지 않게 — 카드와 같은 규칙) */
 @media (hover: hover) and (pointer: fine) {
   .qm-folder-row:hover,
@@ -260,6 +277,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 하위 폴더 머리의 상위 이름(흐리게 — 좁으면 이것부터 잘림) */
+.qm-place-parent {
+  color: #8a8a8a;
+  font-weight: 600;
 }
 .qm-place-count {
   flex-shrink: 0;
@@ -558,6 +580,15 @@
 }
 .qm-pick-new {
   padding-top: 4px;
+}
+/* 하위 폴더 줄: 상위 아래 들여 씀(누르는 자리는 그대로 44px) */
+.qm-pick-option--sub {
+  width: calc(100% - 20px);
+  margin-left: 20px;
+  font-weight: 500;
+}
+.qm-pick-branch {
+  color: #6b6b6b;
 }
 
 /* 새 폴더 창의 넣을 문제집 목록(창 안에서 따로 스크롤 — 아래 만들기 단추가 늘 보이게) */
